@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Pop-out basketball</title>
+<meta name="claude:search" content="A head-tracked 3D illusion: the front camera follows your eyes and the screen is redrawn from your exact viewpoint, so a basketball seems to float out of the phone in front of a deep box with a wooden court floor. Tap to send the ball back into the box or out of the screen. Without a camera you drag a finger to move the viewpoint. Also known as off-axis projection, the window effect, or Johnny Lee head tracking.">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0e0906;--ink:#f6eee6;--acc:#ff7a1a;--mut:#b9a99a}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,system-ui,sans-serif;overflow:hidden}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+button{font:inherit;font-weight:800;min-height:44px;padding:0 18px;border-radius:999px;border:0;background:var(--acc);color:#1a0b02;cursor:pointer}
+button.ghost{background:rgba(255,255,255,.12);color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid #fff;outline-offset:2px}
+</style></head><body>
+<canvas id="c"></canvas>
+
+<style>
+#intro{position:fixed;inset:0;display:grid;place-items:end center;padding:24px 20px calc(28px + env(safe-area-inset-bottom));background:linear-gradient(to top,rgba(14,9,6,.96) 30%,rgba(14,9,6,0) 75%)}
+#intro div{max-width:420px;width:100%}
+#intro h1{font-size:40px;line-height:1.05;margin:0 0 10px;font-weight:800}
+#intro p{margin:0 0 16px;color:var(--mut)}
+#intro .row{display:flex;gap:10px;flex-wrap:wrap}
+#intro .row button{flex:1 1 auto}
+</style>
+<div id="intro"><div>
+  <h1>Pop-out basketball</h1>
+  <p>The front camera follows your eyes and redraws the scene from where you are, so the ball seems to hang in the air in front of your phone. Hold the phone at arm's length and close one eye for the strongest effect.</p>
+  <div class="row"><button id="go">Start with camera</button><button id="nocam" class="ghost">Drag instead</button></div>
+</div></div>
+
+<style>
+#hud{position:fixed;left:0;right:0;bottom:0;display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:12px 14px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(to top,rgba(14,9,6,.85),rgba(14,9,6,0))}
+#hud video{width:56px;height:56px;object-fit:cover;border-radius:12px;transform:scaleX(-1);background:#000;display:none}
+#hud label{display:flex;align-items:center;gap:8px;font-size:14px;color:var(--mut);flex:1 1 140px}
+#hud input{flex:1;accent-color:var(--acc);height:44px}
+#status{position:fixed;top:calc(12px + env(safe-area-inset-top));left:12px;right:12px;display:none;justify-content:center;pointer-events:none}
+#status span{background:rgba(0,0,0,.55);padding:6px 12px;border-radius:999px;font-size:14px}
+</style>
+<div id="status"><span id="st">Starting…</span></div>
+<div id="hud">
+  <video id="vid" playsinline muted></video>
+  <label id="sensL">Strength <input id="sens" type="range" min="0.4" max="2" step="0.05" value="1"></label>
+  <button id="flip" class="ghost">Flip</button>
+  <button id="toggle">Ball in</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script type="module">
+{
+const $=i=>document.getElementById(i);
+const canvas=$('c'),st=$('st');
+const R=new THREE.WebGLRenderer({canvas,antialias:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+R.shadowMap.enabled=true;R.shadowMap.type=THREE.PCFSoftShadowMap;
+R.outputEncoding=THREE.sRGBEncoding;
+const S=new THREE.Scene();S.background=new THREE.Color(0x0e0906);
+const cam=new THREE.PerspectiveCamera();
+
+// ----- state -----
+let W=7,H=14;const D=26;             // screen size and box depth, in cm
+const eye={x:0,y:2,z:38},eT={x:0,y:2,z:38};
+let sens=1,flip=1,outT=1,m=1,mode='idle',dragged=false,lastInput=0;
+
+// ----- textures -----
+function tex(draw,s=512){const k=document.createElement('canvas');k.width=k.height=s;draw(k.getContext('2d'),s);const t=new THREE.CanvasTexture(k);t.encoding=THREE.sRGBEncoding;t.wrapS=t.wrapT=THREE.RepeatWrapping;t.anisotropy=R.capabilities.getMaxAnisotropy();return t}
+const wallTex=tex((g,s)=>{g.fillStyle='#1b130e';g.fillRect(0,0,s,s);g.strokeStyle='rgba(255,122,26,.55)';g.lineWidth=4;g.strokeRect(0,0,s,s)});
+const floorTex=tex((g,s)=>{const n=8,w=s/n;for(let i=0;i<n;i++){const l=48+Math.random()*10;g.fillStyle=`hsl(28,55%,${l}%)`;g.fillRect(i*w,0,w,s);g.fillStyle='rgba(60,25,5,.5)';g.fillRect(i*w,0,2,s);const j=Math.random()*s;g.fillRect(i*w,j,w,2)}for(let i=0;i<4000;i++){g.fillStyle=`rgba(80,40,10,${Math.random()*.08})`;g.fillRect(Math.random()*s,Math.random()*s,1,8)}});
+const ballTex=(()=>{const k=document.createElement('canvas');k.width=1024;k.height=512;const g=k.getContext('2d');
+  g.fillStyle='#d4561a';g.fillRect(0,0,1024,512);
+  for(let i=0;i<60000;i++){g.fillStyle=Math.random()<.5?'rgba(0,0,0,.12)':'rgba(255,200,150,.08)';g.beginPath();g.arc(Math.random()*1024,Math.random()*512,1.4,0,7);g.fill()}
+  g.strokeStyle='#1a0d06';g.lineWidth=7;g.lineCap='round';
+  const line=pts=>{g.beginPath();pts.forEach((p,i)=>{if(i&&Math.abs(p[0]-pts[i-1][0])>500)g.moveTo(...p);else i?g.lineTo(...p):g.moveTo(...p)});g.stroke()};
+  line([[0,256],[1024,256]]);line([[256,0],[256,512]]);line([[768,0],[768,512]]);
+  for(const cl of[0,Math.PI]){const c=new THREE.Vector3(Math.cos(cl),0,Math.sin(cl)),u=new THREE.Vector3(0,1,0),v=new THREE.Vector3().crossVectors(c,u),a=1.05,pts=[];
+    for(let t=0;t<=Math.PI*2+.01;t+=.02){const p=c.clone().multiplyScalar(Math.cos(a)).add(u.clone().multiplyScalar(Math.sin(a)*Math.cos(t))).add(v.clone().multiplyScalar(Math.sin(a)*Math.sin(t)));
+      const lon=Math.atan2(p.z,p.x),lat=Math.asin(p.y);pts.push([((lon/(Math.PI*2))+.5+.25)%1*1024,(.5-lat/Math.PI)*512])}
+    line(pts)}
+  const t=new THREE.CanvasTexture(k);t.encoding=THREE.sRGBEncoding;t.anisotropy=R.capabilities.getMaxAnisotropy();return t})();
+
+// ----- room (rebuilt on resize) -----
+const room=new THREE.Group();S.add(room);
+function plane(w,h,t,cell,color){const tt=t.clone();tt.needsUpdate=true;tt.repeat.set(w/cell,h/cell);const p=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshStandardMaterial({map:tt,roughness:.85,color}));p.receiveShadow=true;room.add(p);return p}
+function buildRoom(){room.clear();
+  const c=2.2;
+  plane(W,H,wallTex,c).position.z=-D;
+  const f=plane(W,D,floorTex,W/1.5);f.rotation.x=-Math.PI/2;f.position.set(0,-H/2,-D/2);
+  const ce=plane(W,D,wallTex,c,0x8a7a70);ce.rotation.x=Math.PI/2;ce.position.set(0,H/2,-D/2);
+  const l=plane(D,H,wallTex,c);l.rotation.y=Math.PI/2;l.position.set(-W/2,0,-D/2);
+  const r=plane(D,H,wallTex,c);r.rotation.y=-Math.PI/2;r.position.set(W/2,0,-D/2);
+  const hoop=new THREE.Mesh(new THREE.TorusGeometry(W*.16,.12,12,48),new THREE.MeshStandardMaterial({color:0xff5a10,metalness:.3,roughness:.4}));
+  hoop.rotation.x=Math.PI/2;hoop.position.set(0,H*.18,-D+W*.2);hoop.castShadow=true;room.add(hoop);
+  const board=new THREE.Mesh(new THREE.BoxGeometry(W*.6,W*.4,.2),new THREE.MeshStandardMaterial({color:0xf4eee8,roughness:.5}));board.position.set(0,H*.18+W*.12,-D+.15);room.add(board);
+}
+
+// ----- ball & lights -----
+const ball=new THREE.Mesh(new THREE.SphereGeometry(1,64,48),new THREE.MeshStandardMaterial({map:ballTex,roughness:.75}));ball.castShadow=true;S.add(ball);
+S.add(new THREE.HemisphereLight(0xfff1e0,0x3a2010,.7));
+const sun=new THREE.DirectionalLight(0xfff0dd,1.1);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-30,right:30,top:30,bottom:-30,near:1,far:120});sun.shadow.bias=-.0008;
+S.add(sun,sun.target);
+
+function resize(){const iw=innerWidth,ih=innerHeight,ppc=iw<600?57:38;W=iw/ppc;H=ih/ppc;R.setSize(iw,ih,false);buildRoom();
+  sun.position.set(W*.4,H*.9,22);sun.target.position.set(0,-H/2,-D/2)}
+addEventListener('resize',resize);resize();
+
+// ----- off-axis projection: the screen is a window, the eye is the camera -----
+function project(){const e=eye,n=.5,f=400;
+  cam.position.set(e.x,e.y,e.z);cam.rotation.set(0,0,0);cam.updateMatrixWorld();
+  cam.projectionMatrix.makePerspective((-W/2-e.x)*n/e.z,(W/2-e.x)*n/e.z,(H/2-e.y)*n/e.z,(-H/2-e.y)*n/e.z,n,f);
+  cam.projectionMatrixInverse.copy(cam.projectionMatrix).invert()}
+
+// ----- face tracking -----
+const vid=$('vid');let det=null,lastT=-1,lost=0;
+const SPAN=2*Math.tan(30*Math.PI/180);   // ~60° horizontal field of view of a front camera
+async function startCam(){
+  show();st.textContent='Asking for the camera…';
+  try{
+    const s=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user',width:{ideal:640},height:{ideal:480}},audio:false});
+    vid.srcObject=s;await vid.play();vid.style.display='block';
+    st.textContent='Loading face tracker…';
+    const V=await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fs=await V.FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    det=await V.FaceDetector.createFromOptions(fs,{baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite',delegate:'GPU'},runningMode:'VIDEO',minDetectionConfidence:.5});
+    mode='face';st.textContent='Tracking — tap to send the ball in or out';
+  }catch(e){fallback('Camera isn\'t available here, so drag a finger to move your viewpoint')}
+}
+function track(){if(!det||vid.readyState<2||vid.currentTime===lastT)return;lastT=vid.currentTime;
+  const d=det.detectForVideo(vid,performance.now()).detections[0];
+  if(!d){if(++lost>20)st.textContent='Looking for your face…';return}
+  if(lost>20)st.textContent='Tracking — tap to send the ball in or out';lost=0;
+  const [a,b]=d.keypoints,vw=vid.videoWidth,vh=vid.videoHeight;
+  const ed=Math.hypot((a.x-b.x)*vw,(a.y-b.y)*vh)/vw;
+  const z=Math.min(120,Math.max(15,6.3/(ed*SPAN)));
+  const mx=(a.x+b.x)/2,my=(a.y+b.y)/2;
+  eT.z=z;eT.x=(.5-mx)*SPAN*z*sens*flip;eT.y=(.5-my)*SPAN*(vh/vw)*z*sens+H/2;
+}
+
+// ----- drag fallback -----
+function fallback(msg){show();mode='drag';st.textContent=msg;$('flip').style.display='none'}
+let down=null;
+canvas.addEventListener('pointerdown',e=>{down={x:e.clientX,y:e.clientY};dragged=false});
+canvas.addEventListener('pointermove',e=>{if(mode!=='drag'||!down)return;
+  if(Math.hypot(e.clientX-down.x,e.clientY-down.y)>8)dragged=true;
+  lastInput=performance.now();
+  eT.x=(e.clientX/innerWidth-.5)*W*3.2*sens;eT.y=-(e.clientY/innerHeight-.5)*H*2.2*sens;eT.z=34});
+addEventListener('pointerup',()=>{if(down&&!dragged&&mode!=='idle')toggle();down=null});
+
+// ----- controls -----
+function show(){$('intro').style.display='none';$('hud').style.display='flex';$('status').style.display='flex'}
+function toggle(){outT=outT?0:1;$('toggle').textContent=outT?'Ball in':'Ball out';save()}
+$('go').onclick=startCam;$('nocam').onclick=()=>fallback('Drag a finger to move your viewpoint, tap to send the ball in or out');
+$('toggle').onclick=e=>{e.stopPropagation();toggle()};
+$('flip').onclick=()=>{flip*=-1;save()};
+$('sens').oninput=e=>{sens=+e.target.value;save()};
+const save=()=>{};
+const h=window.claude?.hot;
+if(h){h.snapshot(()=>({sens,flip,outT}));h.ready(d=>{if(d){sens=d.sens??1;flip=d.flip??1;outT=d.outT??1;m=outT;$('sens').value=sens;$('toggle').textContent=outT?'Ball in':'Ball out'}})}
+
+// ----- loop -----
+const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+let prev=performance.now();
+function frame(now){const dt=Math.min(.05,(now-prev)/1000),t=now/1000;prev=now;
+  if(mode==='face')track();
+  if(mode!=='face'&&now-lastInput>2500&&!reduce){eT.x=Math.sin(t*.6)*W*.9;eT.y=H*.15+Math.sin(t*.43)*H*.25;eT.z=36}
+  const k=Math.min(1,dt*(mode==='face'?12:5));for(const a of['x','y','z'])eye[a]+=(eT[a]-eye[a])*k;
+  m+=(outT-m)*Math.min(1,dt*2.5);const e=m*m*(3-2*m);
+  const r=Math.min(W*.3,2.6);ball.scale.setScalar(r);
+  const fy=-H/2+r,bounce=reduce?0:Math.abs(Math.sin(t*3.2))*H*.32;
+  ball.position.set(0,(fy+bounce)*(1-e)+(-H*.04+(reduce?0:Math.sin(t*1.6)*.35))*e,-D*.45*(1-e)+(r+1.6)*e);
+  ball.rotation.y+=dt*(.5+e*.6);ball.rotation.x+=dt*(1-e)*2.4;
+  project();R.render(S,cam);requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+}
+</script>
+</body></html>
